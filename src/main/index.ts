@@ -7,6 +7,7 @@ import { DEFAULT_VIEW_TOOLS_PORT, loadConfig, writeConfig, type ConfigResult, ty
 import { ConfigurationError } from './configuration-error'
 import { configPath, PROFILE, resolveDshHome, type HarnessSource } from './harness-source'
 import { createInstallRunner } from './install-process'
+import { keepLaunchTokenOutOfWarnings } from './launch-token'
 import { createManagedInstaller, createUpdateChecker } from './managed-install'
 import { mcpConfigPath, readMcpConfig, writeMcpConfig, type McpServerEntry } from './mcp-config'
 import { migrateMcpConfig } from './mcp-migrate'
@@ -1839,6 +1840,10 @@ function safeHotkey(): string | undefined {
     return undefined
   }
 }
+
+// Before anything can navigate: Electron quotes the whole URL in the warning it
+// raises for a failed load, and the harness URL carries the launch token.
+keepLaunchTokenOutOfWarnings()
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()

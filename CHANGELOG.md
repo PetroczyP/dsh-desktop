@@ -8,6 +8,8 @@ Notable changes to the DeepSeek Harness desktop shell. Format follows [Keep a Ch
 
 - **A local checkout no longer opens on `dsh web authentication required`.** `dsh web` authenticates the browser session with a launch token appended to the URL it prints (`http://127.0.0.1:<port>/?token=...`); the harness added that fence in `fix(web): authenticate the browser Host API`. The readiness pattern captured only as far as the port, so the token was dropped and the window loaded an unauthenticated URL — which the Host API answers with `dsh web authentication required; reopen the URL printed by dsh web.` The capture now keeps the path and query that follow the port, and still leaves out the trailing ` (LAN: ...)` suffix. It keeps only those: what follows the port has to open with `/`, `?` or `#`, so a line whose address merely begins like the loopback one — `http://127.0.0.1:<port>@elsewhere/`, where the real host is `elsewhere` — is not taken for a ready line, and a match stays a loopback address by construction.
 
+- **A failed page load no longer prints the launch token.** Electron reports a failed page load as a process warning that quotes the whole URL, handled promise or not — and the harness URL now carries the token that signs the window in, so a window that failed to load would have printed a working credential to stderr. The token's value is replaced in that warning before it is written; `?token=` itself stays, so the message still says which URL it was.
+
 ## [0.3.0] - 2026-08-29
 
 ### Added
