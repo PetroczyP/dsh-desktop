@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 // `ctx.sessions` — the session list, and which of them is open.
 import type {} from '@deepseek-ai/dsh-client-runtime/client'
 import { appendToComposer } from './composer.ts'
-import { followCurrentWorkspace } from './current-workspace.ts'
+import { followCurrentWorkspace, type Observable, type SessionList } from './current-workspace.ts'
 import { desktop } from './desktop.ts'
 
 /** Required service: the session list, which knows what the user is looking at. */
@@ -33,8 +33,14 @@ export function apply(ctx: Context): void {
   // nothing on disk for that app to notice. Registered as an effect, so
   // unloading this plugin takes the subscription with it rather than leaving
   // one on a service that outlives it.
+  //
+  // Read through this plugin's own description of the list, not the harness's
+  // type for it: the list's shape differs between the harness versions this
+  // one build serves (see `SessionList`), and the types it is compiled
+  // against describe only one of them.
+  const sessions = ctx.sessions.list as unknown as Observable<SessionList>
   ctx.effect(() =>
-    followCurrentWorkspace(ctx.sessions.list, (cwd) => {
+    followCurrentWorkspace(sessions, (cwd) => {
       bridge.setWorkspace?.(cwd)
     }),
   )

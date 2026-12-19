@@ -42,6 +42,50 @@ describe('currentCwd', () => {
   })
 })
 
+// Harness 0.3 took `current` off the list: the open session is the one the
+// page's main view is holding, which its row records under `retainedBy`.
+describe('currentCwd, on a list that no longer names the open session', () => {
+  const HELD: SessionList = {
+    byId: {
+      s1: { cwd: '/p/demo', retainedBy: {} },
+      s2: { cwd: '/p/other', retainedBy: { mainView: 1 } },
+      s3: { cwd: '/p/third', retainedBy: { sidechat: 1 } },
+    },
+  }
+
+  it('reads the directory of the session the main view is holding', () => {
+    expect(currentCwd(HELD)).toBe('/p/other')
+  })
+
+  // reason: other parts of the page hold sessions too — a side chat, a
+  // scheduled task's editor — and none of those is the one on screen.
+  it('is not misled by a session something else is holding', () => {
+    expect(currentCwd({ byId: { s3: { cwd: '/p/third', retainedBy: { sidechat: 2 } } } })).toBeUndefined()
+  })
+
+  it.each([
+    ['no session is held by the main view', { byId: { s1: { cwd: '/p/demo', retainedBy: {} } } }],
+    ['the held session has no directory', { byId: { s1: { retainedBy: { mainView: 1 } } } }],
+    ['rows carry no holders at all', { byId: { s1: { cwd: '/p/demo' } } }],
+    ['the list is empty', { byId: {} }],
+  ])('reports nothing when %s', (_case, list) => {
+    expect(currentCwd(list as SessionList)).toBeUndefined()
+  })
+
+  it('follows the main view from one session to the next', () => {
+    const sessions = observable(HELD)
+    const report = vi.fn()
+    followCurrentWorkspace(sessions, report)
+    sessions.set({
+      byId: {
+        s1: { cwd: '/p/demo', retainedBy: { mainView: 1 } },
+        s2: { cwd: '/p/other', retainedBy: {} },
+      },
+    })
+    expect(report.mock.calls).toEqual([['/p/other'], ['/p/demo']])
+  })
+})
+
 describe('followCurrentWorkspace', () => {
   it('reports the directory it starts on', () => {
     const report = vi.fn()
