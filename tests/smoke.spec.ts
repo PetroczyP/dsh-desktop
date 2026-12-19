@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { expect, test, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -73,6 +73,16 @@ function provisionDshHome(): string {
     pnpmPath: execFileSync('which', ['pnpm']).toString().trim(),
   }
   writeFileSync(join(dshHome, 'desktop.json'), `${JSON.stringify(config, undefined, 2)}\n`)
+  // A harness on a home with no workspace makes one for its first session,
+  // under the account's Documents folder — the real one, whatever `$DSH_HOME`
+  // says. Pointed here instead, so a test run leaves nothing in it.
+  const documents = join(dshHome, 'documents')
+  mkdirSync(documents)
+  mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+  writeFileSync(
+    join(dshHome, 'profiles', 'web', 'cordis.patch.yml'),
+    `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(documents)}\n`,
+  )
   return dshHome
 }
 
@@ -219,9 +229,17 @@ test('launches, renders the harness UI, and leaves no orphans', async () => {
           existsSync(join(dist, 'preload', 'pane.js')) &&
           existsSync(join(dist, 'renderer', 'splash.png')) &&
           existsSync(join(dist, 'preload', 'startup.js')),
+        // Copied by its own build step too, from another package's build
+        // output: a build that skipped it would ship an app whose default
+        // plugin can be installed from nowhere.
+        plugin:
+          existsSync(join(dist, 'bundled-plugins', 'dsh-desktop-pane', 'package.json')) &&
+          existsSync(join(dist, 'bundled-plugins', 'dsh-desktop-pane', 'cordis.patch.yml')) &&
+          existsSync(join(dist, 'bundled-plugins', 'dsh-desktop-pane', 'lib', 'index.js')) &&
+          existsSync(join(dist, 'bundled-plugins', 'dsh-desktop-pane', 'lib', 'client.js')),
       }
     })
-    expect(shipped).toEqual({ preload: true, renderer: true, startup: true })
+    expect(shipped).toEqual({ preload: true, renderer: true, startup: true, plugin: true })
   } finally {
     // Every assertion above sits between launch and close, and one of them —
     // the app.asar path check — is written to fail on a future Electron or
@@ -409,6 +427,209 @@ test('places the rail inside the page, whatever the profile says about zoom', as
     })
     expect(page.viewport, 'the page lays out at a different size from the window').toBe(zoom.content)
     expect(page.right, 'the rail runs past the right edge of its own page').toBeLessThanOrEqual(page.viewport)
+  } finally {
+    await app.close()
+  }
+})
+
+/**
+ * Launch the packaged app on a profile and a `$DSH_HOME` of the test's own.
+ * @param label - names the temporary profile directory, for whoever finds it.
+ * @returns the running app and the `$DSH_HOME` it was given.
+ */
+async function launchIsolated(label: string): Promise<{ app: ElectronApplication; dshHome: string }> {
+  const userDataDir = mkdtempSync(join(tmpdir(), `dsh-desktop-${label}-`))
+  const dshHome = provisionDshHome()
+  const app = await electron.launch({
+    executablePath: APP,
+    args: [`--user-data-dir=${userDataDir}`],
+    env: { ...process.env, DSH_HOME: dshHome },
+  })
+  return { app, dshHome }
+}
+
+/**
+ * The window is signed in to the harness, not showing its refusal.
+ *
+ * The first test above is satisfied by any loopback document that finishes
+ * loading — and the harness's `authentication required` page is one. That is
+ * how a build that dropped the launch token from the ready URL passed it:
+ * the window opened, on the wrong page. These three facts are true only of a
+ * session the harness actually admitted: it answered the document with 200
+ * rather than 401, it moved the window off the token-bearing address onto the
+ * clean one, and it left the cookie that every later request rides on.
+ */
+test('signs in to the harness rather than landing on its authentication error', async () => {
+  const { app } = await launchIsolated('signin')
+  try {
+    const harness = await waitForWindowUrl(app, /^http:\/\/127\.0\.0\.1:\d+/)
+    await harness.waitForLoadState('domcontentloaded', { timeout: 90_000 })
+
+    await expect.poll(() => harness.url(), { timeout: 30_000 }).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
+    const status = await harness.evaluate(
+      () => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming).responseStatus,
+    )
+    expect(status, 'the harness refused the page the window is showing').toBe(200)
+
+    const cookies = await app.evaluate(
+      async ({ session }, url) => (await session.defaultSession.cookies.get({ url })).length,
+      harness.url(),
+    )
+    expect(cookies, 'the harness left no session cookie, so it did not admit this window').toBeGreaterThan(0)
+  } finally {
+    await app.close()
+  }
+})
+
+/**
+ * The pane plugin this app ships, at work inside the harness's own page.
+ *
+ * Everything here crosses into a page this app does not own, which is why
+ * none of it can be proven anywhere else: the plugin's unit tests pass
+ * against a stand-in for the harness, and what breaks it is the real one
+ * changing. It has, twice in one harness release — the message box stopped
+ * being a `<textarea>`, and the session list stopped saying which session is
+ * open — and both times every unit test stayed green while the feature did
+ * nothing at all, with no error anywhere.
+ */
+test('gets its own pane plugin into the harness page, where Add to Chat and the tree depend on it', async () => {
+  const { app, dshHome } = await launchIsolated('plugin')
+  try {
+    // From the start: the plugin reports the open session's project as soon
+    // as the harness page has one, and a listener added later would miss it.
+    await app.evaluate(({ ipcMain }) => {
+      const seen: string[] = []
+      ;(globalThis as { reportedWorkspaces?: string[] }).reportedWorkspaces = seen
+      ipcMain.on('harness:workspace', (_event, cwd: string) => seen.push(cwd))
+    })
+
+    const harness = await waitForWindowUrl(app, /^http:\/\/127\.0\.0\.1:\d+/)
+    const composer = harness.locator('[data-composer-input]')
+    await composer.waitFor({ timeout: 120_000 })
+
+    // Installed from the package, at the version the package carries — not
+    // fetched from a registry, which has no such version to give.
+    const bundled = await app.evaluate(({ app: electronApp }) => {
+      const { existsSync, readFileSync } = process.getBuiltinModule('node:fs')
+      const { join } = process.getBuiltinModule('node:path')
+      const directory = join(electronApp.getAppPath(), 'dist', 'bundled-plugins', 'dsh-desktop-pane')
+      if (!existsSync(join(directory, 'lib', 'client.js'))) return undefined
+      return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as { name: string; version: string }
+    })
+    expect(bundled, 'the pane plugin is missing from the package').toBeDefined()
+    const configured = (
+      JSON.parse(readFileSync(join(dshHome, 'desktop.json'), 'utf8')) as { plugins?: { spec: string; version?: string }[] }
+    ).plugins?.find((entry) => entry.spec.startsWith(`${bundled!.name}@`))
+    expect(configured).toEqual({ spec: `${bundled!.name}@${bundled!.version}`, version: bundled!.version })
+
+    const served = await harness.evaluate(
+      (name) =>
+        performance
+          .getEntriesByType('resource')
+          .filter((entry) => entry.name.includes(name))
+          .map((entry) => (entry as PerformanceResourceTiming).responseStatus),
+      bundled!.name,
+    )
+    expect(served, 'the harness never served the plugin’s browser half to its page').toEqual([200])
+
+    // The project of the session the harness has open reaches main, and it
+    // is one the harness itself has on record — which is what the tree needs
+    // before it will show anything.
+    await expect
+      .poll(
+        async () =>
+          await app.evaluate(() => (globalThis as { reportedWorkspaces?: string[] }).reportedWorkspaces ?? []),
+        { timeout: 30_000 },
+      )
+      .not.toEqual([])
+    const reported = await app.evaluate(() => (globalThis as { reportedWorkspaces?: string[] }).reportedWorkspaces ?? [])
+    // Polled, and tolerant of a file that is not there yet: the harness opens
+    // the session before it has finished writing the workspace down.
+    const knownWorkspaces = (): string[] => {
+      try {
+        const registry = JSON.parse(readFileSync(join(dshHome, 'storages', 'workspace.json'), 'utf8')) as {
+          tables?: { workspaces?: Record<string, { path: string }> }
+        }
+        return Object.values(registry.tables?.workspaces ?? {}).map((workspace) => workspace.path)
+      } catch {
+        return []
+      }
+    }
+    await expect.poll(knownWorkspaces, { timeout: 15_000 }).toContain(reported[0])
+
+    // Add to Chat, as main sends it when the tree's menu item is chosen. Sent
+    // only now: the page is told once, and a plugin that had not yet started
+    // listening would never hear it. Its report above is the sign that it has
+    // — it starts listening for this before it reports anything.
+    // Send is disabled on an empty draft, so its state is the editor's own
+    // account of what it holds — which text written straight onto the element
+    // would not change, however right the element then looked.
+    const send = harness.getByRole('button', { name: 'Send message' })
+    await expect(send).toBeDisabled()
+    await app.evaluate(({ webContents }) => {
+      // The harness's page, found by what it shows rather than by where its
+      // view sits among the window's others.
+      const page = webContents.getAllWebContents().find((each) => /^http:\/\/127\.0\.0\.1:\d+/.test(each.getURL()))
+      page?.send('harness:add-to-chat', { path: '/p/demo/notes.md', directory: false })
+    })
+    await expect
+      .poll(async () => await composer.textContent(), { timeout: 15_000 })
+      .toBe('/p/demo/notes.md ')
+    await expect(send).toBeEnabled()
+
+    const shell = await waitForWindowUrl(app, /shell\.html$/)
+    const files = await waitForWindowUrl(app, /files\.html$/)
+    await shell.click('#rail-files')
+    await expect
+      .poll(async () => await files.evaluate(() => document.getElementById('files-empty')?.hidden), { timeout: 15_000 })
+      .toBe(true)
+  } finally {
+    await app.close()
+  }
+})
+
+/**
+ * This app's own pages follow the harness's Appearance setting.
+ *
+ * Read from the harness profile, which is where harness 0.3 keeps it; the
+ * app once read a `settings.yaml` the harness has since stopped writing, and
+ * followed nothing while every page went on looking plausible in whichever
+ * theme the machine happened to be in.
+ *
+ * The setting is written the way the harness writes it — a new file renamed
+ * over the old — and written twice, because a watch on the file itself
+ * reports the first replacement and then follows the file that is gone.
+ */
+test('follows the harness theme from its profile, through more than one change', async () => {
+  const { app, dshHome } = await launchIsolated('theme')
+  try {
+    // The harness window means the harness has started, and with it the
+    // profile this writes to.
+    await waitForWindowUrl(app, /^http:\/\/127\.0\.0\.1:\d+/)
+    const shell = await waitForWindowUrl(app, /shell\.html$/)
+    const pageIsDark = async (): Promise<boolean> =>
+      await shell.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))
+    const machineIsDark = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)
+
+    // Nothing set yet: `system`, so the page shows what the machine shows.
+    await expect.poll(pageIsDark, { timeout: 30_000 }).toBe(machineIsDark)
+
+    const profile = join(dshHome, 'profiles', 'web', 'cordis.patch.yml')
+    // A profile with nothing set is its header comment and a bare `[]`. Rows
+    // cannot follow that — it is already a complete, empty list — so it comes
+    // out if it is there, as it does when the harness writes its first row.
+    const rows = readFileSync(profile, 'utf8').replace(/^\[\]\s*$/m, '')
+    const setTheme = (preference: string): void => {
+      const row = `- id: ui-theme\n  name: "@deepseek-ai/dsh-client-ui-theme"\n  config:\n    preference: ${preference}\n`
+      writeFileSync(`${profile}.next`, `${rows}${row}`)
+      renameSync(`${profile}.next`, profile)
+    }
+
+    // Whichever the machine is not, so the change cannot pass by coincidence.
+    setTheme(machineIsDark ? 'light' : 'dark')
+    await expect.poll(pageIsDark, { timeout: 15_000 }).toBe(!machineIsDark)
+    setTheme(machineIsDark ? 'dark' : 'light')
+    await expect.poll(pageIsDark, { timeout: 15_000 }).toBe(machineIsDark)
   } finally {
     await app.close()
   }
