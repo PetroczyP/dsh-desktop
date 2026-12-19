@@ -197,8 +197,13 @@ choose differently.
 ## The pane follows the harness's theme, not the machine's
 
 The columns beside the harness use its design tokens (vendored; see
-`vendor/dsh-theme/README.md`) and read its preference from the harness's own
-user-settings document — `ui-theme.preference` in `settings.yaml`.
+`vendor/dsh-theme/README.md`) and read its preference from where the harness
+itself keeps it. Since harness 0.3 that is the profile's patch layer —
+`profiles/web/cordis.patch.yml`, the row whose `id` is `ui-theme`, under
+`config.preference`. Harness 0.2 and earlier kept it as
+`ui-theme.preference` in `settings.yaml`, which 0.3 imports once and renames
+away; that document is still read when the profile has no theme row, which is
+exactly when an older harness is the one running.
 
 The obvious alternative, `prefers-color-scheme`, is wrong in exactly one case
 and it is a common one: a user who sets dark inside the harness on a light
@@ -208,6 +213,11 @@ light.
 The document is read and watched, never written. The Appearance row owns that
 setting; a second control for the same thing is how two surfaces come to
 disagree.
+
+The watch is on the document's directory, filtered by name. The harness saves
+by writing a new file and renaming it over the old one, and a watch on the
+file itself stays with the file that was replaced: it reports the first change
+and none after.
 
 ## A tab keeps its own editor, not its own text
 
@@ -224,3 +234,29 @@ if someone opens dozens.
 The registry lookup used to run when Settings opened, which is the one window
 a user has no particular reason to open. It now runs at launch and reports to
 the tray. It is never awaited: an offline registry must not delay a boot.
+
+## The pane plugin ships inside the app, not from a registry
+
+`@onetest/dsh-desktop-pane` is built from `plugin/` by the app's own build and
+carried in the package. At launch the app copies it into the managed directory
+a registry install of that version would have filled, so the installed check,
+the link by package name and the loadability probe all treat it as any other
+plugin. It is `private` and is not published.
+
+It used to be installed from a registry at a pinned version. That made every
+fix to it wait on a publish — and its two jobs, putting a path into the
+message box and reporting which session is open, both reach into a page this
+app does not own. Harness 0.3 changed both at once (the box became a rich-text
+editor; the session list stopped naming the open session), and the registry's
+newest build still looked for a `<textarea>`. A part of the app that has to
+change with the harness has to ship with the app.
+
+Two things follow. The plugin declares no dependencies, because the copy
+brings none and the boot drops a plugin whose dependencies do not resolve —
+a test holds that. And the copy is stamped with a digest of its files, so a
+rebuild at the same version still replaces what is installed; without that,
+work on the plugin would never reach a harness until its version was raised.
+
+What its unit tests cannot see is the harness's page changing under it. The
+packaged smoke test drives both jobs inside a real harness, and is the test
+to run after a harness update.

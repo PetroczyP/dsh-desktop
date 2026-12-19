@@ -4,7 +4,19 @@ Notable changes to the DeepSeek Harness desktop shell. Format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- **The desktop pane plugin ships inside the app.** It was installed from a registry at a pinned version, which meant a fix to it could not reach anyone until a package had been published first — and its two jobs both live in the harness's own page, which changes with every harness release. `npm run build` now builds `plugin/` and puts the result in the package; the app copies it into `$DSH_HOME` at launch, to the same managed directory a registry install would fill, so everything downstream — the installed check, the link by package name, the loadability probe — treats it as any other plugin. An existing install pinned at 0.2.2 moves to 0.3.0 on the next launch, with no download. The plugin declares no dependencies of its own, since the copy brings none.
+
 ### Fixed
+
+- **Add to Chat works with the harness's new message box.** Harness 0.3 replaced its `<textarea>` with a rich-text editor, and the plugin looked only for a textarea: the menu item did nothing, and said nothing. The path is now inserted into the editor as typing, at the end of whatever is there, and an older harness's textarea is still written the way it was.
+
+- **The tree follows the session you switch to again.** Harness 0.3 took `current` off its session list — the open session is now the one its conversation view is holding — so the plugin never learned which one was open and the tree stayed where it was. Both shapes are read.
+
+- **This app's panes follow the harness's Appearance setting again.** Harness 0.3 keeps its settings in the profile (`profiles/web/cordis.patch.yml`) and retired the `settings.yaml` this app read, so every pane fell back to the system setting and stayed there. The theme is read from the profile's `ui-theme` row, with `settings.yaml` still consulted under a harness that writes one. The watch is on the directory rather than the document: the harness replaces the file instead of writing into it, and a watch on the file itself reported the first change and then followed the file that was gone.
+
+- **The packaged smoke test tells a signed-in harness from its refusal page.** It accepted any loopback document that finished loading, which the harness's `authentication required` page is. It now asserts what is true only of an admitted session — a 200, the window moved off the token-bearing address, and the session cookie — and drives Add to Chat, the tree, and the theme inside a real harness, where the plugin's own unit tests cannot see a harness change.
 
 - **A local checkout no longer opens on `dsh web authentication required`.** `dsh web` authenticates the browser session with a launch token appended to the URL it prints (`http://127.0.0.1:<port>/?token=...`); the harness added that fence in `fix(web): authenticate the browser Host API`. The readiness pattern captured only as far as the port, so the token was dropped and the window loaded an unauthenticated URL — which the Host API answers with `dsh web authentication required; reopen the URL printed by dsh web.` The capture now keeps the path and query that follow the port, and still leaves out the trailing ` (LAN: ...)` suffix. It keeps only those: what follows the port has to open with `/`, `?` or `#`, so a line whose address merely begins like the loopback one — `http://127.0.0.1:<port>@elsewhere/`, where the real host is `elsewhere` — is not taken for a ready line, and a match stays a loopback address by construction.
 
