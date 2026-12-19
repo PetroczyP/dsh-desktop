@@ -8,6 +8,8 @@
 //                         ready, then exits on its own, leaving the grandchild
 //   FAKE_MODE=token       like ready, but the ready line carries the ?token= query
 //                         that `dsh web` appends to authenticate the browser session
+//   FAKE_MODE=foreign     prints a line that only begins like the loopback address
+//                         (its host is somewhere else), then a real ready line
 //   FAKE_MODE=split       like ready, but the ready line arrives split across two
 //                         stdout chunks (mid-URL) with a real gap between them, so
 //                         they cannot coalesce into a single `data` event
@@ -50,6 +52,10 @@ if (mode === 'split') {
   console.log(
     `dsh web: http://127.0.0.1:${port}/?token=${token} (LAN: http://192.168.1.5:${port}/?token=${token})`,
   )
+} else if (mode === 'foreign') {
+  // Everything before the `@` is userinfo, so this URL's host is example.invalid.
+  console.log(`dsh web: http://127.0.0.1:${port}@example.invalid/`)
+  console.log(`dsh web: http://127.0.0.1:${port}/?token=${token}`)
 } else if (mode !== 'silent') {
   console.log(`dsh web: http://127.0.0.1:${port} (LAN: http://192.168.1.5:${port})`)
 }

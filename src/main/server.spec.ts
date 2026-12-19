@@ -173,6 +173,12 @@ describe('startServer', () => {
     expect(running.url).toBe('http://127.0.0.1:61236/?token=aB3-_xYz')
   })
 
+  it('passes over a line whose host only begins like loopback, and takes the real ready line after it', async () => {
+    running = await startServer({ spec: fakeSpec('foreign', '61237'), timeoutMs: 10_000 })
+    expect(running.url).toBe('http://127.0.0.1:61237/?token=aB3-_xYz')
+    expect(new URL(running.url).hostname).toBe('127.0.0.1')
+  })
+
   it('ignores stdout noise that precedes the ready line', async () => {
     running = await startServer({ spec: fakeSpec('ready'), timeoutMs: 10_000 })
     expect(running.url).toBe('http://127.0.0.1:54321')

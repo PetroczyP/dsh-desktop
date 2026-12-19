@@ -8,6 +8,14 @@ export type { SpawnSpec } from './harness-source'
 
 /** A running harness server and the URL its window should load. */
 export interface ServerHandle {
+  /**
+   * The loopback URL as the harness printed it, launch token included.
+   *
+   * It is a credential, not just an address. Load it whole: a consumer that
+   * keeps only the origin drops the token, and the window opens on an
+   * authentication error. And keep it out of anything written down — the token
+   * signs a browser in for as long as that harness process runs.
+   */
   url: string
   stop(): Promise<void>
 }
@@ -26,14 +34,22 @@ export interface StartOptions {
 /**
  * The harness prints this once the webserver is listening.
  *
- * The capture runs to the first space so the loopback URL arrives whole,
- * including the `?token=` query `dsh web` appends to authenticate the browser
- * session. Stopping at the port drops that token, and the window then loads an
- * unauthenticated URL and shows `dsh web authentication required; reopen the
- * URL printed by dsh web.` The trailing ` (LAN: ...)` suffix is still left out,
- * because it is separated by a space.
+ * The capture keeps the path and query that follow the port, so the loopback
+ * URL arrives whole, including the `?token=` query `dsh web` appends to
+ * authenticate the browser session. Stopping at the port drops that token, and
+ * the window then loads an unauthenticated URL and shows `dsh web
+ * authentication required; reopen the URL printed by dsh web.` The trailing
+ * ` (LAN: ...)` suffix is still left out, because it is separated by a space.
+ *
+ * What follows the port must open with `/`, `?` or `#`, or be the end of the
+ * URL. That is what keeps a match a loopback address by construction. A line
+ * reading `http://127.0.0.1:1234@example.com/` names `example.com` as its host
+ * and demotes the loopback address to a username; a capture that simply ran to
+ * the first space would hand the window that page, with this app's preload in
+ * it. Such a line is not a ready line at all, so a real one after it still
+ * counts.
  */
-const READY_PATTERN = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)/
+const READY_PATTERN = /^dsh web: (http:\/\/127\.0\.0\.1:\d+(?:[/?#]\S*)?)(?=\s|$)/
 
 /** How much stderr to keep for failure reporting. */
 const STDERR_TAIL_LIMIT = 4000
