@@ -2,6 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, n
 import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join } from 'node:path'
 import { loadDeclaredPatchRows } from './bundle-patch'
+import { bundledPluginFor, ensureBundledPlugins, installBundledPlugin } from './bundled-plugins'
 import { checkBinaries } from './check-binaries'
 import { DEFAULT_VIEW_TOOLS_PORT, loadConfig, writeConfig, type ConfigResult, type DesktopConfig } from './config'
 import { ConfigurationError } from './configuration-error'
@@ -1174,6 +1175,12 @@ const installDeps: InstallDeps = {
  * repair installs through it too: an entry installed at launch must be
  * indistinguishable from one installed by a save, and two call sites sharing
  * a definition is the only way that stays true.
+ *
+ * A plugin this app ships is installed from the app instead (see
+ * `bundled-plugins.ts`). That is decided before `npm` is so much as resolved:
+ * a Finder launch that cannot find `npm` must still be able to install the
+ * one plugin that needs no registry, and a version only this repository
+ * builds must never be asked of one.
  * @param pkg - the package name.
  * @param version - the concrete version or dist-tag to install.
  * @param npmPath - the configured `npm` override.
@@ -1186,6 +1193,18 @@ function installPluginEntry(
   npmPath: string | undefined,
   onLine: (line: string) => void,
 ): Promise<string> {
+  const bundled = bundledPluginFor(pkg, version)
+  if (bundled !== undefined) {
+    try {
+      installBundledPlugin(DSH_HOME, bundled)
+    } catch (error) {
+      return Promise.reject(
+        new Error(`dsh-desktop: could not install ${pkg}@${bundled.version} from this app: ${(error as Error).message}`),
+      )
+    }
+    onLine(`${pkg}@${bundled.version}: installed from this app`)
+    return Promise.resolve(bundled.version)
+  }
   return createManagedInstaller(
     installDeps,
     resolveBinary(npmPath, 'npm', process.env),
@@ -1881,6 +1900,10 @@ if (!app.requestSingleInstanceLock()) {
     // Before anything reads `mcp.json`: converts the superseded `mcp` section
     // and token store, once, and is a no-op afterwards.
     migrateMcpConfig(DSH_HOME)
+    // The plugins this build carries, copied to where installed ones live —
+    // before the defaults below are aligned and the healthcheck reads what is
+    // installed, so neither sees the app's own plugin as missing.
+    ensureBundledPlugins(DSH_HOME)
     // Offers each shipped default once, recorded by generation so a default
     // the user removes stays removed.
     ensureDefaultPlugins(DSH_HOME)

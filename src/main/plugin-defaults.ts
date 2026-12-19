@@ -44,8 +44,14 @@ export const PROJECT_MCP_BRIDGE = 'dsh-project-mcp-bridge@0.2.1'
  * Pinned like every default: it ships from the same repository as this app
  * and is expected to move with it, which is exactly why an update should be
  * a deliberate raise rather than whatever `latest` happens to be.
+ *
+ * The version is the one this repository's `plugin/` builds, and the app
+ * carries that build with it (see `bundled-plugins.ts`): installing this spec
+ * copies it from the app, with no registry involved. A test holds the two
+ * version numbers together, since a pin this repository does not build would
+ * be asked of a registry that has never heard of it.
  */
-export const DESKTOP_PANE = '@onetest/dsh-desktop-pane@0.2.2'
+export const DESKTOP_PANE = '@onetest/dsh-desktop-pane@0.3.0'
 
 export const DEFAULT_PLUGIN_SPECS: readonly string[] = [PROJECT_MCP_BRIDGE, DESKTOP_PANE]
 

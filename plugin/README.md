@@ -16,15 +16,26 @@ Outside the desktop app it does nothing at all — the bridge it listens to is s
 
 ## How it works
 
-The message box is React-controlled, so the value is written through the prototype's setter and an `input` event dispatched; that is what makes React treat it as typing rather than overwriting it on the next render. The box is found by role rather than by class name, since the harness's class names are generated and change between builds.
+Both halves read things the harness has changed between releases, so each knows more than one shape of them and the same build serves whichever harness the app is pointed at.
+
+**The message box.** Since harness 0.3 it is a rich-text editor — a `contenteditable` element the harness marks `data-composer-input`. The editor keeps its own document and redraws the element from it, so text set on the DOM never reaches the draft; the path is inserted as typing instead (`insertText`, which the editor receives as a `beforeinput` event and turns into an edit of its own, undoable like any other). In harness 0.2 and earlier the box is a React-controlled `<textarea>`, written through the prototype's setter with an `input` event dispatched. Either way the box is found by the harness's own marker or by role, never by class name: the harness's class names are generated and change between builds.
+
+**The open session.** Since harness 0.3 the session list is a catalog only, and the open session is the one its conversation view is holding — the row that lists `mainView` under `retainedBy`. Earlier harnesses named it outright, as the list's `current`.
 
 ## Install
 
+Nothing to do: the plugin ships inside the desktop app. `npm run build` there builds this directory and puts the result in the package, and the app copies it into `$DSH_HOME` at launch — the same place a registry install would land, so the harness loads it like any other plugin. It is not published to a registry, and `"private": true` keeps it that way; a fix here reaches users with the app that needs it.
+
+## Development
+
 ```sh
-dsh plugin --profile web add @onetest/dsh-desktop-pane
+npm install
+npm test            # unit tests, in jsdom
+npm run typecheck
+npm run build       # lib/index.js and lib/client.js
 ```
 
-The desktop app installs it for you — it is in that app's default plugin set — so this is only needed for a harness you run yourself.
+The unit tests run against stand-ins for the harness page. What breaks this plugin is the real page changing, which they cannot see — the app's packaged smoke test (`npm run test:smoke`, in the repository root) drives both halves inside a real harness and is the test to run after a harness update.
 
 ## What it is not
 

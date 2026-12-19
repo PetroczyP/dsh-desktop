@@ -1,6 +1,7 @@
 {
   "name": "@onetest/dsh-desktop-pane",
-  "version": "0.2.2",
+  "version": "0.3.0",
+  "private": true,
   "description": "Tells the dsh-desktop app which project the open session works in, and puts files it sends into the chat",
   "keywords": [
     "deepseek-harness",
@@ -54,9 +55,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",
     "prepack": "npm run build"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "*"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "*",
