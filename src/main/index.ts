@@ -77,7 +77,7 @@ import {
   uploadFile as attachFile,
   waitFor as awaitCondition,
 } from './browser-actions'
-import { harnessTheme, settingsPath } from './harness-theme'
+import { harnessTheme, themeDocuments } from './harness-theme'
 import { workspacesPath } from './workspaces'
 import type { ServerStatus } from './status'
 
@@ -209,7 +209,7 @@ function storeColumns(): void {
 let webViewVisible = false
 
 /** Watches the harness's settings document for a theme change; closed on quit. */
-let themeWatcher: FSWatcher | undefined
+let themeWatchers: FSWatcher[] = []
 /** Watches its workspace list for the project the tree should show; closed on quit. */
 let workspaceWatcher: FSWatcher | undefined
 
@@ -709,14 +709,24 @@ function pushTheme(): void {
  * that control.
  */
 function watchTheme(): void {
-  try {
-    themeWatcher = watch(settingsPath(DSH_HOME), { persistent: false }, () => {
-      pushTheme()
-    })
-  } catch (error) {
-    // No settings document yet, or a home this app may not watch: the pages
-    // keep whatever they were given, which is the harness's default.
-    console.warn(`dsh-desktop: the harness theme could not be followed: ${(error as Error).message}`)
+  for (const { directory, file } of themeDocuments(DSH_HOME)) {
+    try {
+      // The profile's directory may not exist before the harness's first
+      // start. It is one this app creates anyway, to link plugins into, and
+      // a directory that is missing here cannot be watched until relaunch.
+      mkdirSync(directory, { recursive: true })
+      themeWatchers.push(
+        // The directory, not the document: see `themeDocuments`.
+        watch(directory, { persistent: false }, (_event, changed) => {
+          // A null name is the platform declining to say which entry changed.
+          if (changed === null || changed === file) pushTheme()
+        }),
+      )
+    } catch (error) {
+      // A home this app may not watch: the pages keep whatever they were
+      // given at load, which is still the harness's setting as of then.
+      console.warn(`dsh-desktop: the harness theme in ${directory} could not be followed: ${(error as Error).message}`)
+    }
   }
 }
 
@@ -1786,8 +1796,8 @@ async function shutdown(): Promise<void> {
   // startup has to take it down itself.
   closeStartup(splash)
   splash = undefined
-  themeWatcher?.close()
-  themeWatcher = undefined
+  for (const watcher of themeWatchers) watcher.close()
+  themeWatchers = []
   workspaceWatcher?.close()
   workspaceWatcher = undefined
   projectWatcher?.close()

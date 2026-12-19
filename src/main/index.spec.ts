@@ -370,7 +370,10 @@ vi.mock('./view-mcp', () => ({
 const harnessThemeMock = vi.fn((): string => 'system')
 vi.mock('./harness-theme', () => ({
   harnessTheme: (...args: unknown[]) => harnessThemeMock(...(args as [])),
-  settingsPath: (home: string) => `${home}/settings.yaml`,
+  themeDocuments: (home: string) => [
+    { directory: `${home}/profiles/web`, file: 'cordis.patch.yml' },
+    { directory: home, file: 'settings.yaml' },
+  ],
 }))
 
 const readWorkspacesMock = vi.fn((): unknown[] => [])
