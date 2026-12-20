@@ -260,3 +260,62 @@ work on the plugin would never reach a harness until its version was raised.
 What its unit tests cannot see is the harness's page changing under it. The
 packaged smoke test drives both jobs inside a real harness, and is the test
 to run after a harness update.
+
+## The app starts a local model engine, but only through its launcher
+
+When the harness's default model answers from a server on this machine, the
+app starts that server at launch if it is down, watches it, and says so in a
+strip of its own when it cannot be reached. The harness cannot do this part:
+to it a local server is one more endpoint, and one that is not running is a
+failed request with no cause attached.
+
+**Which engine** is read from the harness profile, fresh on every look — the
+default model's provider, and that provider's base URL. It counts as the
+engine only on a loopback address at the engine's port. A hosted provider is
+not this app's to start, and reporting "the local engine is down" about one
+would send people looking in the wrong place.
+
+**Through a launcher, never a server binary.** `claude-local models` verifies
+the weights, starts the server with the right flags, records the instance it
+started, and refuses to share an engine it did not start. An app that ran
+`llama-server` itself would produce exactly the engine every other user of
+that launcher then rejects. The launcher is configurable; `llama-server` as
+its value is refused in the config and again where it would be run.
+
+**Started at launch and on request, not on its own mid-session.** An engine
+that stops while the app is running was stopped by someone — a test run, the
+user freeing memory. Bringing it straight back would be fighting them, so it
+is reported with a button instead. For the same reason the app never stops
+the engine, on quit or otherwise: it is shared, and outlives the app by
+design.
+
+**The launcher's life is kept apart from the app's.** A launcher starts the
+engine in its own process group, and the engine stays in that group after the
+launcher has exited. So the launcher is spawned detached, in a session and
+group of its own, and nothing ever signals it or its group: in the app's own
+group the engine would go down with a Ctrl-C in the terminal the app was
+started from. Its output goes to a file rather than a pipe, because a pipe
+closes when the app quits and the launcher's next line of output would then
+end it mid-start. And there is no time limit on it. A first start after the
+model files change hashes all of them, a cold start loads tens of gigabytes,
+a download takes longer than any limit worth choosing — a launcher that is
+still running is still starting, and calling it failed would invite a second
+start on top of the first. While it runs the app still asks the engine for
+its health, and an engine that answers is reported up at once: the launcher
+goes on to warm and verify the model after that, and a launcher can hang.
+
+**Health, not just a listening port.** llama.cpp's server binds its port
+before it has loaded the model and answers `/health` with 503 until it has. A
+message sent in between fails, so "something is listening" is reported as
+loading, not as up. A health request that merely times out is not called
+down until it happens twice running: an engine busy with a long answer can be
+slow to reply, and a false alarm mid-answer is worse than a few seconds'
+delay in a true one.
+
+**A strip in the window, not text in the conversation.** The conversation is
+the harness's page, and the error it prints there is the harness's. The app
+says what it knows in its own chrome: a strip along the bottom edge, with
+every view laid out above it so it covers nothing. It cannot stop a message
+sent into a dead engine from failing; it can be on screen first, saying why
+it will.
+

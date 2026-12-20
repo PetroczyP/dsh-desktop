@@ -99,6 +99,39 @@ For a managed source, `harness` takes this form instead:
 
 Setting the path is enough on its own, but which directory the app derives `node` from differs by source. For a local source, an installed `pnpm` is itself a script that needs `node` on `PATH` to run (a `#!/usr/bin/env node` shebang, common under nvm, Homebrew, Volta, and similar layouts), and `node` normally lives right beside `pnpm` — so the app prepends `pnpm`'s own directory to the *spawned harness's* `PATH` (not the app's). For a managed source the spawned binary lives under `$DSH_HOME/runtimes`, where no `node` was installed, so that trick would find nothing beside it; the app instead prepends the resolved `npm` binary's own directory, since `node` sits beside `npm` in every layout this app supports. Either way, you do not need to add anything to your own shell `PATH` or otherwise make `node` reachable for this to work.
 
+## A local model engine
+
+If the harness's default model answers from a model server on this machine, the app looks after that server. It reads where the default model points from the harness's own settings — the default model's provider, and that provider's base URL — and when the address is a loopback one on the engine's port (`127.0.0.1:8080` unless configured otherwise) it does three things:
+
+- **At launch, it starts the engine if it is down.** It asks the engine for its health, and when nothing answers it runs the launcher — `claude-local models` by default — and waits for it to finish. An engine that is already up, or already loading, is left alone.
+- **While it runs, it watches.** Every few seconds it asks again. When the engine cannot be reached a strip appears along the bottom of the window saying so in plain words — which model cannot answer, where nothing is answering, and a **Start engine** button — instead of leaving the harness's connection error as the only sign. The strip goes away when the engine is back.
+- **When a start fails, it says why.** The strip shows the launcher's own last error line, and **Try again**.
+
+The app starts the engine only at launch and when you press the button. An engine that stops while the app is running was stopped by something, and is reported rather than brought straight back. Quitting the app leaves the engine running: it is meant to outlive the app, and other programs may be using it.
+
+It never runs a model server itself, only the launcher. A launcher owns what the app cannot know — which weights, which flags, a record of the instance it started — and an engine started around it is one the launcher's other users may refuse to share. `llama-server` as the launcher is refused outright.
+
+The launcher is given as long as it needs: a first start after the model files change checks every byte of them, and one that has to download the model takes longer still, so there is no time limit and the strip says "starting" for as long as the launcher runs. It runs in a process group of its own and is never signalled, so the engine it starts cannot be taken down with the app; and its output goes to `runtime/engine-launcher.log` in the app's data folder (`~/Library/Application Support/dsh-desktop/`), which is where the strip's reason for a failed start comes from.
+
+Nothing is watched and nothing is run when the default model is somewhere else: a hosted provider, another machine, or a local server on a different port.
+
+The defaults suit `claude-local`. To change them, add a `localEngine` section to `~/.dsh/desktop.json` (there is no form for it; **Open config file** in Settings opens the file):
+
+```json
+{
+  "localEngine": {
+    "launcher": "claude-local",
+    "args": ["models"],
+    "port": 8080,
+    "autoStart": true
+  }
+}
+```
+
+Every field is optional. `launcher` is a command name or an absolute path, found on the same `PATH` the harness is started with — and so are the tools the launcher itself calls: if the strip reports that the launcher could not find one (`llama-server not found`, say), add its directory to `extraPath`. The launcher must start the engine in the background and exit once the engine answers. `port` is the loopback port that marks a provider as being on the engine. `autoStart: false` keeps the watching and the strip, and leaves starting to the button.
+
+What it cannot do is change what the harness itself shows: a message sent while the engine is down still fails in the conversation with the harness's own error. The strip is there before that happens, and says what the error does not.
+
 ## Tray, shortcut, and notifications
 
 The tray shows harness status and offers show/hide, restart, Settings, and quit. The default shortcut is **⌘⇧D**.

@@ -4,6 +4,10 @@ Notable changes to the DeepSeek Harness desktop shell. Format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- **The app starts and watches the local model engine its default model answers from.** When the harness's default model points at a model server on this machine (`127.0.0.1:8080` by default), the app asks that server for its health at launch and starts it when it is down — through a launcher, `claude-local models` by default, never by running a server binary itself. While the app runs it keeps asking; when the engine cannot be reached, a strip along the bottom of the window says which model cannot answer and offers **Start engine**, and when a start fails it shows the launcher's own reason. Before this the only sign was the harness's connection error in the conversation, which says a request failed and nothing about a server that was never started. An engine that stops mid-session is reported, not restarted, and quitting the app leaves the engine running: the launcher runs in a process group of its own, is never signalled or timed out, and logs to `runtime/engine-launcher.log`. Configurable under `localEngine` in `desktop.json`; nothing is watched or run when the default model is elsewhere.
+
 ### Changed
 
 - **The desktop pane plugin ships inside the app.** It was installed from a registry at a pinned version, which meant a fix to it could not reach anyone until a package had been published first — and its two jobs both live in the harness's own page, which changes with every harness release. `npm run build` now builds `plugin/` and puts the result in the package; the app copies it into `$DSH_HOME` at launch, to the same managed directory a registry install would fill, so everything downstream — the installed check, the link by package name, the loadability probe — treats it as any other plugin. An existing install pinned at 0.2.2 moves to 0.3.0 on the next launch, with no download. The plugin declares no dependencies of its own, since the copy brings none.
