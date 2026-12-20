@@ -700,6 +700,14 @@ export function createSettingsHandlers(deps: SettingsDeps): SettingsHandlers {
       config = { ...config, mcpClientVersion: priorClientVersion }
     }
 
+    // The local engine's section has no field in this form, so a save builds
+    // a config without it. It is carried over as stored: someone wrote it by
+    // hand to name their launcher, and saving an unrelated setting must not
+    // put the default launcher back in its place.
+    if (previous?.localEngine !== undefined) {
+      config = { ...config, localEngine: previous.localEngine }
+    }
+
     deps.writeConfig(config)
 
     const { warnings } = await scheduleJob(

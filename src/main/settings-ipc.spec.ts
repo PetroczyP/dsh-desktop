@@ -310,6 +310,22 @@ describe('save', () => {
     expect(d.apply).toHaveBeenCalledWith(STORED, expect.objectContaining({ notifyPort: 43117 }))
   })
 
+  // reason: the section has no field in the form, so a save builds a config
+  // without it. Dropping it would put the default launcher back in place of
+  // one someone named by hand — on a save that was about something else.
+  it('keeps the stored localEngine section, which the form has no field for', async () => {
+    const localEngine = { launcher: '/opt/bin/start-engine', port: 9090 }
+    const d = deps({ readConfig: () => ({ configured: true, config: { ...STORED, localEngine } }) })
+    await createSettingsHandlers(d).save(form())
+    expect(d.writeConfig).toHaveBeenCalledWith(expect.objectContaining({ localEngine }))
+  })
+
+  it('writes no localEngine section when none was stored', async () => {
+    const d = deps()
+    await createSettingsHandlers(d).save(form())
+    expect(vi.mocked(d.writeConfig).mock.calls[0][0]).not.toHaveProperty('localEngine')
+  })
+
   it('returns field errors and writes nothing when invalid', async () => {
     const d = deps()
     const result = await createSettingsHandlers(d).save(form({ repo: '' }))

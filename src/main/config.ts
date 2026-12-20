@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { writeFileAtomic } from './atomic-write'
 import { ConfigurationError } from './configuration-error'
 import type { HarnessSource } from './harness-source'
+import { isServerBinary, type LocalEngineConfig } from './local-engine'
 import { validSpecShape, type PluginEntry } from './plugin-entries'
 
 /** Resolved desktop settings. `pnpmPath`/`npmPath` pin binaries when PATH cannot find them. */
@@ -82,6 +83,15 @@ export interface DesktopConfig {
   viewTools?: boolean
   /** The loopback port those tools are served on. */
   viewToolsPort?: number
+  /**
+   * The local model engine this app starts and watches: the launcher command,
+   * its arguments, the loopback port that marks a provider as being on it,
+   * and whether a launch of the app starts it. Every field is optional and
+   * defaults to `claude-local models` on port 8080, started automatically;
+   * see `local-engine.ts`. It matters only when the harness's default model
+   * points at that port — otherwise nothing is watched and nothing is run.
+   */
+  localEngine?: Partial<LocalEngineConfig>
 }
 
 export const DEFAULT_NOTIFY_PORT = 43117
@@ -193,6 +203,7 @@ function parseConfig(filePath: string, raw: string): DesktopConfig {
     throw new ConfigurationError(`dsh-desktop: ${filePath} "terminalShell" must be a string`)
   }
 
+  const localEngine = localEngineSection(filePath, record.localEngine)
   // Unlike every check above, a malformed `pane` is dropped rather than
   // thrown: it is window state this app writes for itself, never something
   // the user is asked to get right, and refusing to start over a bad pane
@@ -213,6 +224,47 @@ function parseConfig(filePath: string, raw: string): DesktopConfig {
     ...(pane === undefined ? {} : { pane }),
     ...(typeof record.viewTools === 'boolean' ? { viewTools: record.viewTools } : {}),
     ...(typeof record.viewToolsPort === 'number' ? { viewToolsPort: record.viewToolsPort } : {}),
+    ...(localEngine === undefined ? {} : { localEngine }),
+  }
+}
+
+/**
+ * Validate the `localEngine` section.
+ *
+ * Thrown on, not dropped: `launcher` and `args` are a command line this app
+ * runs, and a section that does not say what its author meant must not be
+ * quietly replaced by a default that runs something else.
+ * @param filePath - the config file, for the message.
+ * @param value - the stored section, if any.
+ * @returns the section as given, or undefined when there is none.
+ */
+function localEngineSection(filePath: string, value: unknown): Partial<LocalEngineConfig> | undefined {
+  if (value === undefined) return undefined
+  const fail = (what: string): never => {
+    throw new ConfigurationError(`dsh-desktop: ${filePath} "localEngine" ${what}`)
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail('must be an object')
+  const { launcher, args, port, autoStart } = value as Record<string, unknown>
+  if (launcher !== undefined) {
+    if (typeof launcher !== 'string' || launcher.trim() === '') fail('"launcher" must be a command name or path')
+    // The engine is started through a launcher, never as a server binary; see
+    // `isServerBinary` for why the two are not interchangeable.
+    if (isServerBinary(launcher as string)) {
+      fail('"launcher" must be a launcher such as claude-local, not llama-server itself: the server never returns, and an engine started around the launcher is one its other users refuse to share')
+    }
+  }
+  if (args !== undefined && (!Array.isArray(args) || args.some((each) => typeof each !== 'string'))) {
+    fail('"args" must be a list of strings')
+  }
+  if (port !== undefined && (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)) {
+    fail('"port" must be a port number')
+  }
+  if (autoStart !== undefined && typeof autoStart !== 'boolean') fail('"autoStart" must be true or false')
+  return {
+    ...(launcher === undefined ? {} : { launcher: launcher as string }),
+    ...(args === undefined ? {} : { args: args as string[] }),
+    ...(port === undefined ? {} : { port: port as number }),
+    ...(autoStart === undefined ? {} : { autoStart: autoStart as boolean }),
   }
 }
 

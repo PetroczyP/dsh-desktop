@@ -250,6 +250,60 @@ describe('extraPath', () => {
   })
 })
 
+describe('localEngine', () => {
+  /** A config file holding the given `localEngine` section. */
+  const withEngine = (localEngine: unknown): string =>
+    writeConfigFile(JSON.stringify({ harness: { kind: 'local', repo: '/tmp' }, localEngine }))
+
+  it('is optional: without it the defaults apply where they are used', () => {
+    const file = writeConfigFile(JSON.stringify({ harness: { kind: 'local', repo: '/tmp' } }))
+    const result = loadConfig(file)
+    expect(result.configured && result.config.localEngine).toBeUndefined()
+  })
+
+  it('is read back as written, each field on its own', () => {
+    const section = { launcher: '/opt/bin/start-engine', args: ['up', '--wait'], port: 9090, autoStart: false }
+    const result = loadConfig(withEngine(section))
+    expect(result.configured && result.config.localEngine).toEqual(section)
+    const partial = loadConfig(withEngine({ autoStart: false }))
+    expect(partial.configured && partial.config.localEngine).toEqual({ autoStart: false })
+  })
+
+  it('survives a rewrite of the file, which happens whenever a column is resized', () => {
+    const file = withEngine({ launcher: 'my-launcher' })
+    const first = loadConfig(file)
+    if (!first.configured) throw new Error('expected a configured result')
+    writeConfig(file, first.config)
+    const second = loadConfig(file)
+    expect(second.configured && second.config.localEngine).toEqual({ launcher: 'my-launcher' })
+  })
+
+  // The rule the feature is built on: the engine is started through a
+  // launcher. `llama-server` as the launcher never returns, and starts an
+  // engine the launcher's other users would refuse to share.
+  it.each(['llama-server', '/opt/homebrew/bin/llama-server'])('refuses %s as the launcher, and says what to use', (launcher) => {
+    expect(() => loadConfig(withEngine({ launcher }))).toThrow(/must be a launcher such as claude-local, not llama-server itself/)
+  })
+
+  // reason: launcher and args are a command line this app runs. A section
+  // that does not say what its author meant is refused, not replaced by a
+  // default that runs something else.
+  it.each([
+    ['a section that is not an object', 'claude-local', /"localEngine" must be an object/],
+    ['a section that is a list', ['claude-local'], /"localEngine" must be an object/],
+    ['an empty launcher', { launcher: '  ' }, /"launcher" must be a command name or path/],
+    ['a launcher that is not text', { launcher: 7 }, /"launcher" must be a command name or path/],
+    ['args that are one string, not a list', { args: 'models' }, /"args" must be a list of strings/],
+    ['args holding something that is not text', { args: ['models', 1] }, /"args" must be a list of strings/],
+    ['a port that is not a number', { port: '8080' }, /"port" must be a port number/],
+    ['a port out of range', { port: 70000 }, /"port" must be a port number/],
+    ['a fractional port', { port: 80.5 }, /"port" must be a port number/],
+    ['autoStart that is not a switch', { autoStart: 'yes' }, /"autoStart" must be true or false/],
+  ])('rejects %s', (_case, section, message) => {
+    expect(() => loadConfig(withEngine(section))).toThrow(message)
+  })
+})
+
 describe('the stored pane state', () => {
   /** The stored config that results from a `desktop.json` with this `pane`. */
   const withPane = (pane: unknown): unknown => {
