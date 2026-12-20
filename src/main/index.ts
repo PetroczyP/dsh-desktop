@@ -46,6 +46,7 @@ import { createTray, type TrayController } from './tray'
 import { DEFAULT_EDITOR_WIDTH, DEFAULT_FILES_WIDTH, PANE_ORIGIN, applyLayout, createWindow, installMenu, registerPaneScheme, servePane, showError, type MainWindow,
   DEFAULT_TERMINAL_HEIGHT,
   DEFAULT_TERMINAL_WIDTH,
+  showNotice,
 } from './window'
 import { readWorkspaces } from './workspaces'
 import { readDirectory } from './file-tree'
@@ -78,6 +79,19 @@ import {
   waitFor as awaitCondition,
 } from './browser-actions'
 import { harnessTheme, themeDocuments } from './harness-theme'
+import { profileRows } from './harness-profile'
+import {
+  createEngineSupervisor,
+  createNoticeGate,
+  ENGINE_POLL_MS,
+  engineTarget,
+  localEngineConfig,
+  probeEngine,
+  runLauncher,
+  type EngineState,
+  type EngineSupervisor,
+  type LocalEngineConfig,
+} from './local-engine'
 import { workspacesPath } from './workspaces'
 import type { ServerStatus } from './status'
 
@@ -210,6 +224,10 @@ let webViewVisible = false
 
 /** Watches the harness's settings document for a theme change; closed on quit. */
 let themeWatchers: FSWatcher[] = []
+/** Watches the local model engine the default model answers from; see `watchEngine`. */
+let engine: EngineSupervisor | undefined
+let enginePoll: ReturnType<typeof setInterval> | undefined
+const engineNoticeGate = createNoticeGate()
 /** Watches its workspace list for the project the tree should show; closed on quit. */
 let workspaceWatcher: FSWatcher | undefined
 
@@ -699,6 +717,79 @@ function pushTheme(): void {
   ]) {
     target.send('theme', dark)
   }
+}
+
+/**
+ * The `localEngine` settings as they stand now.
+ *
+ * Read fresh rather than once: `desktop.json` can be edited while the app
+ * runs, and the launcher it names is a command this app is about to run.
+ * A config that cannot be read is answered with the defaults — the window
+ * that reports a broken config is not this one.
+ * @returns the settings, defaults applied.
+ */
+function engineSettings(): LocalEngineConfig {
+  try {
+    const stored = loadConfig(CONFIG_PATH)
+    return localEngineConfig(stored.configured ? stored.config.localEngine : undefined)
+  } catch {
+    return localEngineConfig(undefined)
+  }
+}
+
+/**
+ * Tell the window what there is to say about the local model engine.
+ *
+ * Called on every change of the engine's state, and when the window's page
+ * asks as it loads.
+ */
+function pushEngineNotice(): void {
+  if (views === undefined || views.window.isDestroyed()) return
+  const state: EngineState = engine?.state() ?? { kind: 'idle' }
+  showNotice(views, engineNoticeGate.show(state, engineSettings().launcher))
+}
+
+/**
+ * Start the local model engine if the default model needs it, and keep
+ * watching it for as long as the app runs.
+ *
+ * Which engine that is comes from the harness profile, read again on every
+ * look: the default model is changed in the harness's own Settings, and an
+ * app that decided once at launch would go on reporting on an engine nobody
+ * is using. When the default model is somewhere else, nothing is probed and
+ * nothing is run.
+ *
+ * The engine is started here, at launch, and when the notice's button asks —
+ * never because it stopped while the app was running; see
+ * `createEngineSupervisor`. And only ever through the configured launcher.
+ */
+function watchEngine(): void {
+  engine = createEngineSupervisor({
+    target: () => engineTarget(profileRows(DSH_HOME), engineSettings().port),
+    probe: (target) => probeEngine(target),
+    launch: async () => {
+      try {
+        // The PATH the harness child gets: a Finder launch inherits a minimal
+        // one, and a launcher installed under the user's home is not on it.
+        return await runLauncher(engineSettings(), { ...process.env, PATH: probePath() }, join(runtimeDirectory(), 'engine-launcher.log'))
+      } catch (error) {
+        return { ok: false, reason: (error as Error).message }
+      }
+    },
+    get autoStart() {
+      return engineSettings().autoStart
+    },
+    onState: (state) => {
+      const where = state.kind === 'idle' ? '' : ` at ${state.target.host}:${String(state.target.port)}`
+      const why = state.kind === 'failed' || (state.kind === 'down' && state.reason !== undefined) ? ` (${state.reason})` : ''
+      console.log(`dsh-desktop: local model engine${where}: ${state.kind}${why}`)
+      pushEngineNotice()
+    },
+  })
+  void engine.check({ startIfDown: true })
+  enginePoll = setInterval(() => {
+    void engine?.check()
+  }, ENGINE_POLL_MS)
 }
 
 /**
@@ -1798,6 +1889,10 @@ async function shutdown(): Promise<void> {
   splash = undefined
   for (const watcher of themeWatchers) watcher.close()
   themeWatchers = []
+  // The engine itself is left running: it outlives this app by design, and
+  // other sessions may be using it. Only the watching stops.
+  if (enginePoll !== undefined) clearInterval(enginePoll)
+  enginePoll = undefined
   workspaceWatcher?.close()
   workspaceWatcher = undefined
   projectWatcher?.close()
@@ -2172,6 +2267,20 @@ if (!app.requestSingleInstanceLock()) {
       showProject()
     })
     watchTheme()
+    // The notice strip: asked for as the window's page loads, like the theme.
+    ipcMain.on('shell:ask-notice', () => {
+      pushEngineNotice()
+    })
+    // The strip's one action is always "start the engine": the page does not
+    // say what to run, and could not make this run anything else.
+    ipcMain.on('shell:notice-action', () => {
+      void engine?.start()
+    })
+    ipcMain.on('shell:notice-dismiss', () => {
+      engineNoticeGate.dismiss()
+      pushEngineNotice()
+    })
+    watchEngine()
     // The OS setting moves independently of the harness's, and `system` means
     // following it.
     nativeTheme.on('updated', pushTheme)

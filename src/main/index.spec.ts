@@ -223,9 +223,11 @@ const createWindow = vi.fn(() => fake.views)
 const applyLayout = vi.fn()
 const installMenuMock = vi.fn()
 const showError = vi.fn()
+const showNotice = vi.fn()
 vi.mock('./window', () => ({
   createWindow: (...args: unknown[]) => createWindow(...(args as [])),
   showError: (...args: unknown[]) => showError(...(args as [])),
+  showNotice: (...args: unknown[]) => showNotice(...(args as [])),
   applyLayout: (...args: unknown[]) => applyLayout(...(args as [])),
   registerPaneScheme: vi.fn(),
   servePane: vi.fn(),
@@ -235,6 +237,35 @@ vi.mock('./window', () => ({
   DEFAULT_TERMINAL_HEIGHT: 240,
   DEFAULT_TERMINAL_WIDTH: 720,
   installMenu: (...args: unknown[]) => installMenuMock(...(args as [])),
+}))
+
+// The engine supervisor is faked whole: the real one polls a port on a timer,
+// and what it decides is tested where it lives, in `local-engine.spec.ts`.
+// What is checked here is only that main builds one, asks it to look at
+// launch, and passes the window's two messages on to it.
+const engineCheck = vi.fn(async () => ({ kind: 'idle' as const }))
+const engineStart = vi.fn(async () => ({ kind: 'idle' as const }))
+const engineStateMock = vi.fn((): unknown => ({ kind: 'idle' }))
+const engineDeps: { current?: { onState(state: unknown): void; autoStart: boolean } } = {}
+const noticeShow = vi.fn((): unknown => undefined)
+const noticeDismiss = vi.fn()
+vi.mock('./local-engine', () => ({
+  ENGINE_POLL_MS: 5000,
+  createEngineSupervisor: (deps: { onState(state: unknown): void; autoStart: boolean }) => {
+    engineDeps.current = deps
+    return { check: engineCheck, start: engineStart, state: engineStateMock }
+  },
+  createNoticeGate: () => ({ show: noticeShow, dismiss: noticeDismiss }),
+  engineTarget: vi.fn(() => undefined),
+  localEngineConfig: (stored: Record<string, unknown> | undefined) => ({
+    launcher: 'claude-local',
+    args: ['models'],
+    port: 8080,
+    autoStart: true,
+    ...stored,
+  }),
+  probeEngine: vi.fn(async () => 'down'),
+  runLauncher: vi.fn(async () => ({ ok: true })),
 }))
 
 const updateCheckerMock = vi.fn(async (_pkg: string, _installed: string): Promise<string | undefined> => undefined)
@@ -1969,6 +2000,53 @@ describe('the side columns', () => {
     fake.views.files.webContents.send.mockClear()
     fake.sendIpc('theme:ask')
     expect(fake.views.files.webContents.send).toHaveBeenCalledWith('theme', false)
+  })
+
+  // What the supervisor decides is tested in `local-engine.spec.ts`. Here:
+  // that main asks it to look when the app launches — the one moment it may
+  // start the engine unasked — and passes the window's messages on to it.
+  describe('the local model engine', () => {
+    it('is looked at as the app launches, with leave to start it if it is down', async () => {
+      engineCheck.mockClear()
+      await bootReady()
+      expect(engineCheck).toHaveBeenCalledWith({ startIfDown: true })
+    })
+
+    it('is started when the notice’s button is pressed, and only then by the window', async () => {
+      await bootReady()
+      engineStart.mockClear()
+      fake.sendIpc('shell:ask-notice')
+      expect(engineStart).not.toHaveBeenCalled()
+      fake.sendIpc('shell:notice-action')
+      expect(engineStart).toHaveBeenCalledTimes(1)
+    })
+
+    it('has its notice shown when the supervisor reports a change, and when the page asks', async () => {
+      const notice = { tone: 'problem', text: 'not running', detail: 'nothing answers', action: 'Start engine' }
+      await bootReady()
+      noticeShow.mockReturnValue(notice)
+      showNotice.mockClear()
+      engineDeps.current?.onState({ kind: 'down', target: { host: '127.0.0.1', port: 8080 }, launcher: true })
+      expect(showNotice).toHaveBeenLastCalledWith(fake.views, notice)
+      showNotice.mockClear()
+      fake.sendIpc('shell:ask-notice')
+      expect(showNotice).toHaveBeenLastCalledWith(fake.views, notice)
+      noticeShow.mockReturnValue(undefined)
+    })
+
+    it('has its notice closed when the user closes it', async () => {
+      await bootReady()
+      noticeDismiss.mockClear()
+      showNotice.mockClear()
+      fake.sendIpc('shell:notice-dismiss')
+      expect(noticeDismiss).toHaveBeenCalledTimes(1)
+      expect(showNotice).toHaveBeenCalledTimes(1)
+    })
+
+    it('takes auto-start from the stored settings, on unless switched off', async () => {
+      await bootReady()
+      expect(engineDeps.current?.autoStart).toBe(true)
+    })
   })
 
   it('re-reads the theme when the machine own setting changes', async () => {
