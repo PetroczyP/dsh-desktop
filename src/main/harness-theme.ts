@@ -1,31 +1,15 @@
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DEFAULT_SCHEMA, load, Type } from 'js-yaml'
+import { profilePatchPath, profileRows, readYaml } from './harness-profile'
 import { PROFILE } from './harness-source'
+
+// Where the theme lives is the profile's business; see `harness-profile.ts`.
+export { profilePatchPath }
 
 /** What the harness's Appearance row stores. */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
 /** The id of the harness entry that owns the theme, and the name of its settings section. */
 const THEME_ENTRY = 'ui-theme'
-
-/**
- * The harness profile's patch layer, where the harness keeps its settings.
- *
- * Since harness 0.3 every settings section is a row of this document: a
- * top-level list of `{ id, name, config }` entries, the theme's being the one
- * whose `id` is `ui-theme`. The profile is the one this app boots the harness
- * with, so it is the one whose Appearance row the user is looking at.
- *
- * Read, never written: the preference belongs to the harness's Appearance
- * row, and this app follows it rather than offering a second control for the
- * same thing.
- * @param dshHome - the resolved `$DSH_HOME` directory.
- * @returns the absolute `cordis.patch.yml` path of this app's profile.
- */
-export function profilePatchPath(dshHome: string): string {
-  return join(dshHome, 'profiles', PROFILE, 'cordis.patch.yml')
-}
 
 /**
  * The settings document of harness 0.2 and earlier.
@@ -60,34 +44,6 @@ export function themeDocuments(dshHome: string): { directory: string; file: stri
 }
 
 /**
- * A YAML schema that reads past tags it does not know.
- *
- * The profile patch is the user's to edit and may carry `!!js` expressions,
- * which only the harness's own loader evaluates. js-yaml refuses a document
- * with an unknown tag outright, and one such row anywhere in the file would
- * cost this app the theme row beside it. A tagged value is read as nothing,
- * which is all this app ever needs it to be.
- */
-const TOLERANT = DEFAULT_SCHEMA.extend(
-  (['scalar', 'sequence', 'mapping'] as const).flatMap((kind) =>
-    ['!', 'tag:yaml.org,2002:js'].map((tag) => new Type(tag, { kind, multi: true, construct: () => undefined })),
-  ),
-)
-
-/**
- * Parse a YAML document, or report that there is none to read.
- * @param path - the document.
- * @returns its value, or undefined when it is missing, unreadable, or not YAML.
- */
-function readDocument(path: string): unknown {
-  try {
-    return load(readFileSync(path, 'utf8'), { schema: TOLERANT })
-  } catch {
-    return undefined
-  }
-}
-
-/**
  * The preference a theme section holds, if it is one the harness defines.
  * @param section - a `ui-theme` settings section, or whatever stood in its place.
  * @returns the preference, or undefined when the section states none.
@@ -96,26 +52,6 @@ function preferenceIn(section: unknown): ThemePreference | undefined {
   if (section === null || typeof section !== 'object' || Array.isArray(section)) return undefined
   const preference = (section as Record<string, unknown>).preference
   return preference === 'light' || preference === 'dark' || preference === 'system' ? preference : undefined
-}
-
-/**
- * The theme a profile patch sets.
- *
- * The last `ui-theme` row wins, as it does for the harness, which applies the
- * rows in order.
- * @param patch - the parsed profile patch.
- * @returns the preference, or undefined when no row states one.
- */
-function preferenceInPatch(patch: unknown): ThemePreference | undefined {
-  if (!Array.isArray(patch)) return undefined
-  let found: ThemePreference | undefined
-  for (const row of patch as unknown[]) {
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) continue
-    const { id, config } = row as Record<string, unknown>
-    if (id !== THEME_ENTRY) continue
-    found = preferenceIn(config) ?? found
-  }
-  return found
 }
 
 /**
@@ -129,9 +65,14 @@ function preferenceInPatch(patch: unknown): ThemePreference | undefined {
  * @returns the stored preference.
  */
 export function harnessTheme(dshHome: string): ThemePreference {
-  const fromProfile = preferenceInPatch(readDocument(profilePatchPath(dshHome)))
+  // The last `ui-theme` row that states a preference wins, as it does for the
+  // harness, which applies the rows in order.
+  let fromProfile: ThemePreference | undefined
+  for (const row of profileRows(dshHome)) {
+    if (row.id === THEME_ENTRY) fromProfile = preferenceIn(row.config) ?? fromProfile
+  }
   if (fromProfile !== undefined) return fromProfile
-  const legacy = readDocument(settingsPath(dshHome))
+  const legacy = readYaml(settingsPath(dshHome))
   if (legacy === null || typeof legacy !== 'object' || Array.isArray(legacy)) return 'system'
   return preferenceIn((legacy as Record<string, unknown>)[THEME_ENTRY]) ?? 'system'
 }
