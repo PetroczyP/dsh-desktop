@@ -120,3 +120,117 @@ body {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+
+/* The strip along the bottom of the window. Main keeps every view above it
+   while it shows (NOTICE_HEIGHT in layout.ts), so this is the one part of
+   this page that is seen whole rather than through a gap. It sits over the
+   rail's and the dividers' last few pixels, which run the page's full height. */
+.notice {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px 0 14px;
+  box-sizing: border-box;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* A dot, as the harness marks a state: amber for something to act on, and
+   the brand colour, pulsing, for something under way. */
+.notice-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.notice[data-tone='progress'] .notice-mark {
+  background: var(--dsw-alias-brand-primary);
+  animation: notice-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes notice-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notice[data-tone='progress'] .notice-mark {
+    animation: none;
+  }
+}
+
+.notice-text {
+  flex: none;
+  font-weight: 600;
+}
+
+/* The detail gives way first: it is the part that can be long, and the part
+   a tooltip repeats in full. */
+.notice-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.notice-action {
+  flex: none;
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notice-action:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.notice-action:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.notice-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.notice-close:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.notice-action:focus-visible,
+.notice-close:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}

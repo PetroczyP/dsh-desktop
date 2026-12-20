@@ -184,6 +184,69 @@ describe('the window\'s views', () => {
     expect(fake.views[4].visible).toBe(false)
   })
 
+  // The notice strip is drawn by the window's own page, which is otherwise
+  // only visible in the gaps between views — so room has to be made for it.
+  describe('a notice along the bottom of the window', () => {
+    const NOTICE = { tone: 'problem' as const, text: 'The local model engine is not running.', detail: 'Nothing answers.', action: 'Start engine' }
+
+    it('is given to the window’s page, and every view is laid out above it', async () => {
+      const { createWindow, showNotice } = await import('./window')
+      const views = createWindow(OPEN)
+      const before = fake.views.map((view) => (view.bounds as { y: number; height: number }))
+      expect(before[0]).toMatchObject({ y: 0, height: 860 })
+
+      showNotice(views, NOTICE)
+      expect(fake.windowInstance.webContents.send).toHaveBeenCalledWith('shell:notice', NOTICE)
+      // 36px: NOTICE_HEIGHT, the strip's height in shell.css.
+      for (const view of fake.views.slice(0, 4)) {
+        const { y, height } = view.bounds as { y: number; height: number }
+        expect(y + height).toBeLessThanOrEqual(860 - 36)
+      }
+      expect(fake.views[0].bounds).toMatchObject({ y: 0, height: 824 })
+    })
+
+    it('gives the room back when there is nothing left to say', async () => {
+      const { createWindow, showNotice } = await import('./window')
+      const views = createWindow(OPEN)
+      showNotice(views, NOTICE)
+      showNotice(views, undefined)
+      expect(fake.windowInstance.webContents.send).toHaveBeenLastCalledWith('shell:places', expect.anything())
+      expect(fake.windowInstance.webContents.send).toHaveBeenCalledWith('shell:notice', null)
+      expect(fake.views[0].bounds).toMatchObject({ y: 0, height: 860 })
+    })
+
+    // reason: the wording changes while the strip stays up — "starting" to
+    // "loading", a reason arriving — and moving every view for that would
+    // make the whole window twitch.
+    it('moves nothing when only the wording changes', async () => {
+      const { createWindow, showNotice } = await import('./window')
+      const views = createWindow(OPEN)
+      showNotice(views, NOTICE)
+      const layouts = (): number => fake.windowInstance.webContents.send.mock.calls.filter(([channel]) => channel === 'shell:places').length
+      const count = layouts()
+      showNotice(views, { ...NOTICE, detail: 'Still nothing answers.' })
+      expect(layouts()).toBe(count)
+      expect(fake.windowInstance.webContents.send).toHaveBeenLastCalledWith('shell:notice', { ...NOTICE, detail: 'Still nothing answers.' })
+    })
+
+    it('keeps the views above the strip through a resize', async () => {
+      const { createWindow, showNotice } = await import('./window')
+      const views = createWindow(OPEN)
+      showNotice(views, NOTICE)
+      fake.windowInstance.getContentSize.mockReturnValue([1200, 600])
+      fake.resizeHandlers[0]?.()
+      expect(fake.views[0].bounds).toMatchObject({ y: 0, height: 600 - 36 })
+    })
+
+    it('starts a new window with no strip, whatever the last one was showing', async () => {
+      const { createWindow, showNotice } = await import('./window')
+      showNotice(createWindow(OPEN), NOTICE)
+      fake.views.length = 0
+      createWindow(OPEN)
+      expect(fake.views[0].bounds).toMatchObject({ y: 0, height: 860 })
+    })
+  })
+
   // reason: `WebContentsView` has no layout of its own — nothing moves when
   // the window resizes unless this puts it back.
   it('re-lays the views out when the window resizes', async () => {

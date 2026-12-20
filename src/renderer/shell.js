@@ -10,6 +10,42 @@ window.shell.onTheme((dark) => {
   else document.body.removeAttribute('data-ds-dark-theme')
 })
 window.shell.askTheme()
+
+// The notice strip. Main decides whether there is one and every word of it;
+// this only shows what it is given.
+const notice = document.getElementById('notice')
+const noticeAction = document.getElementById('notice-action')
+const noticeClose = document.getElementById('notice-close')
+window.shell.onNotice((given) => {
+  if (given === null) {
+    notice.hidden = true
+    return
+  }
+  notice.dataset.tone = given.tone
+  // A problem interrupts; progress waits its turn.
+  notice.setAttribute('aria-live', given.tone === 'problem' ? 'assertive' : 'polite')
+  document.getElementById('notice-text').textContent = given.text
+  const detail = document.getElementById('notice-detail')
+  detail.textContent = given.detail
+  // The strip is one line, so a long reason is cut short; the whole of it is
+  // one hover away.
+  detail.title = given.detail
+  noticeAction.hidden = given.action === undefined
+  noticeAction.textContent = given.action ?? ''
+  noticeAction.disabled = false
+  // Only a problem can be closed: progress goes away by itself.
+  noticeClose.hidden = given.tone !== 'problem'
+  notice.hidden = false
+})
+noticeAction.addEventListener('click', () => {
+  // Until main answers with the next notice, so a second click cannot ask twice.
+  noticeAction.disabled = true
+  window.shell.noticeAction()
+})
+noticeClose.addEventListener('click', () => {
+  window.shell.dismissNotice()
+})
+window.shell.askNotice()
 let dragging
 
 /**

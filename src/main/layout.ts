@@ -50,6 +50,14 @@ export const MIN_TERMINAL_HEIGHT = 120
 export const MAX_TERMINAL_FRACTION = 0.5
 
 /** A view's bounds, in the window's coordinates. */
+/**
+ * Height of the strip the window's own page draws along its bottom edge when
+ * it has something to say — today, that the local model engine is starting or
+ * cannot be reached. Mirrors `.notice` in `shell.css`. The views are laid out
+ * in what is left above it, so it is never drawn over anything.
+ */
+export const NOTICE_HEIGHT = 36
+
 export interface Rect {
   x: number
   y: number

@@ -21,4 +21,16 @@ contextBridge.exposeInMainWorld('shell', {
   onPlaces: (listener: (places: Record<string, never>) => void) => {
     ipcRenderer.on('shell:places', (_event, places: Record<string, never>) => listener(places))
   },
+  // The strip along the bottom of the window: what main has to say about the
+  // local model engine, or null when it has nothing to say. Asked for as the
+  // page loads, for the reason the theme is — main cannot know when a page is
+  // ready to be told.
+  askNotice: () => ipcRenderer.send('shell:ask-notice'),
+  onNotice: (listener: (notice: Record<string, string> | null) => void) => {
+    ipcRenderer.on('shell:notice', (_event, notice: Record<string, string> | null) => listener(notice))
+  },
+  // The notice's one action, and its close button. Neither says what to run:
+  // which engine, and how it is started, are main's to decide.
+  noticeAction: () => ipcRenderer.send('shell:notice-action'),
+  dismissNotice: () => ipcRenderer.send('shell:notice-dismiss'),
 })

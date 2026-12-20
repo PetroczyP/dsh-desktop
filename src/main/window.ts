@@ -2,7 +2,8 @@ import { app, BrowserWindow, Menu, WebContentsView, net, protocol, shell, type M
 import { pathToFileURL } from 'node:url'
 import { join, normalize, sep } from 'node:path'
 import { errorPage } from './error-page'
-import { layout, type Columns } from './layout'
+import { layout, NOTICE_HEIGHT, type Columns } from './layout'
+import type { EngineNotice } from './local-engine'
 import { projectFilePath, PROJECT_HOST } from './project-url'
 
 /**
@@ -226,6 +227,8 @@ export function createWindow(columns: Columns): MainWindow {
   })
 
   const views = { window, harness, pane, files, terminal, web }
+  // A new window has been told nothing yet, whatever the last one showed.
+  noticeShowing = false
   applyLayout(views, columns, false)
   window.on('resize', () => applyLayout(views, lastColumns, webShowing))
   // Laid out again once the page can hear it. The rail and the dividers have
@@ -263,6 +266,8 @@ export function createWindow(columns: Columns): MainWindow {
  * page where a view belongs.
  */
 let webShowing = false
+/** Whether the bottom strip is taken by a notice; see `showNotice`. */
+let noticeShowing = false
 let lastColumns: Columns = {
   editor: { width: DEFAULT_EDITOR_WIDTH, open: false },
   files: { width: DEFAULT_FILES_WIDTH, open: false },
@@ -282,7 +287,10 @@ export function applyLayout(views: MainWindow, columns: Columns, webVisible: boo
   if (views.window.isDestroyed()) return
   webShowing = webVisible
   lastColumns = columns
-  const [width, height] = views.window.getContentSize()
+  const [width, contentHeight] = views.window.getContentSize()
+  // A notice takes the bottom strip of the window for itself, so every view
+  // is laid out in what is left above it.
+  const height = Math.max(0, contentHeight - (noticeShowing ? NOTICE_HEIGHT : 0))
   const places = layout({ width, height }, columns)
   views.harness.setBounds(places.harness)
   views.pane.setBounds(places.editor)
@@ -320,6 +328,26 @@ export function applyLayout(views: MainWindow, columns: Columns, webVisible: boo
       web: columns.editor.open && webVisible,
     },
   })
+}
+
+/**
+ * Show a notice along the bottom of the window, or take it away.
+ *
+ * The window's own page draws it; this tells the page what it says and makes
+ * room, since that page is otherwise only visible in the gaps between views.
+ * The room is made only when it changes — a notice whose wording changes
+ * while it is up moves nothing.
+ * @param views - the window and its views.
+ * @param notice - what to say, or undefined to say nothing.
+ */
+export function showNotice(views: MainWindow, notice: EngineNotice | undefined): void {
+  if (views.window.isDestroyed()) return
+  // `null`, not `undefined`: the second cannot cross the bridge as a value.
+  views.window.webContents.send('shell:notice', notice ?? null)
+  const showing = notice !== undefined
+  if (showing === noticeShowing) return
+  noticeShowing = showing
+  applyLayout(views, lastColumns, webShowing)
 }
 
 /**
