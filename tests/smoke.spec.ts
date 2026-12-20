@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { expect, test, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -632,6 +633,229 @@ test('follows the harness theme from its profile, through more than one change',
     await expect.poll(pageIsDark, { timeout: 15_000 }).toBe(machineIsDark)
   } finally {
     await app.close()
+  }
+})
+
+/** The stand-in launcher and engine; see their own headers. */
+const FAKE_LAUNCHER = join(__dirname, 'fixtures', 'fake-engine-launcher.mjs')
+const FAKE_ENGINE = join(__dirname, 'fixtures', 'fake-engine.mjs')
+
+/**
+ * A `$DSH_HOME` whose default model answers from a local engine on a port of
+ * the test's own, started by the stand-in launcher.
+ *
+ * Never port 8080 and never a real launcher: a machine that runs these tests
+ * may have a real engine there, in use, and a test must be unable to start,
+ * stop or even ask it anything.
+ * @returns the home, the engine's port, and the directory the stand-ins record what they did in.
+ */
+async function provisionEngineHome(): Promise<{ dshHome: string; port: number; state: string }> {
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer()
+    probe.listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address() as { port: number }
+      probe.close(() => resolve(free))
+    })
+  })
+  const dshHome = provisionDshHome()
+  const state = join(dshHome, 'engine-state')
+  mkdirSync(state)
+  const configFile = join(dshHome, 'desktop.json')
+  const config = JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown>
+  // Run through node rather than as a script of its own, so the fixture needs
+  // no executable bit to survive a checkout.
+  config.localEngine = { launcher: process.execPath, args: [FAKE_LAUNCHER, String(port), state], port }
+  writeFileSync(configFile, `${JSON.stringify(config, undefined, 2)}\n`)
+  appendFileSync(
+    join(dshHome, 'profiles', 'web', 'cordis.patch.yml'),
+    '- id: llm-pi-ai\n  config:\n    providers:\n      test-engine:\n        api: openai-completions\n' +
+      `        baseURL: http://127.0.0.1:${port}/v1\n        models:\n          - id: test-model\n            name: Test Model\n` +
+      '- id: agent-default-model\n  config:\n    provider: test-engine\n    model: test-model\n',
+  )
+  return { dshHome, port, state }
+}
+
+/**
+ * How many times the stand-in launcher has been run.
+ * @param state - the stand-ins' state directory.
+ * @returns the number of runs recorded.
+ */
+function launches(state: string): number {
+  try {
+    return readFileSync(join(state, 'launches.log'), 'utf8').split('\n').filter(Boolean).length
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Stop the stand-in engine, as something outside the app would.
+ * @param state - the stand-ins' state directory.
+ */
+function stopEngine(state: string): void {
+  try {
+    process.kill(Number(readFileSync(join(state, 'engine.pid'), 'utf8')), 'SIGTERM')
+  } catch {
+    // Never started, or already gone.
+  }
+}
+
+/**
+ * The notice strip as the window's page shows it, and whether the views have made room for it.
+ * @param app - the launched application.
+ * @param shell - the window's own page.
+ * @returns what the strip says, and how far short of the window's height the harness view stops.
+ */
+async function noticeState(app: ElectronApplication, shell: Page): Promise<{ showing: boolean; text: string; detail: string; action: string; room: number }> {
+  const strip = await shell.evaluate(() => {
+    const notice = document.getElementById('notice')
+    const action = document.getElementById('notice-action')
+    return {
+      showing: notice?.hidden === false,
+      text: document.getElementById('notice-text')?.textContent ?? '',
+      detail: document.getElementById('notice-detail')?.textContent ?? '',
+      action: action?.hidden === false ? (action.textContent ?? '') : '',
+    }
+  })
+  const room = await app.evaluate(({ BrowserWindow }) => {
+    const [main] = BrowserWindow.getAllWindows().filter((each) => each.getContentSize()[0] > 800)
+    const [harness] = main.contentView.children
+    return main.getContentSize()[1] - (harness.getBounds().y + harness.getBounds().height)
+  })
+  return { ...strip, room }
+}
+
+/**
+ * The app looks after the local engine its default model answers from.
+ *
+ * The harness reports a model server that is not running as a failed request
+ * — a connection error, with nothing to say that the cause is a server nobody
+ * started. This walks the three things the app does about it, against a
+ * stand-in engine: it starts the engine at launch; when the engine goes away
+ * mid-session it says so in its own strip, makes room for the strip, and does
+ * not start the engine again by itself; and when starting fails it shows the
+ * launcher's own reason.
+ */
+test('starts the local model engine at launch, and says so when it cannot be reached', async () => {
+  test.setTimeout(180_000)
+  const { dshHome, state } = await provisionEngineHome()
+  const userDataDir = mkdtempSync(join(tmpdir(), 'dsh-desktop-engine-'))
+  const app = await electron.launch({
+    executablePath: APP,
+    args: [`--user-data-dir=${userDataDir}`],
+    env: { ...process.env, DSH_HOME: dshHome },
+  })
+  try {
+    const shell = await waitForWindowUrl(app, /shell\.html$/)
+    const notice = async () => await noticeState(app, shell)
+
+    // At launch: the engine was down, so the launcher was run — once — and
+    // with the engine up there is nothing to say and no room taken.
+    await expect.poll(() => launches(state), { timeout: 60_000 }).toBe(1)
+    await expect.poll(async () => existsSync(join(state, 'engine.pid')), { timeout: 15_000 }).toBe(true)
+    await expect.poll(notice, { timeout: 20_000 }).toMatchObject({ showing: false, room: 0 })
+
+    // The engine goes away while the app runs. The app says so, names the
+    // model, offers to start it, and lays every view out above the strip —
+    // and does not run the launcher again unasked.
+    stopEngine(state)
+    await expect.poll(notice, { timeout: 30_000 }).toMatchObject({
+      showing: true,
+      text: 'The local model engine is not running, so Test Model cannot answer.',
+      action: 'Start engine',
+      room: 36,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 6000))
+    expect(launches(state)).toBe(1)
+
+    // Asked to, it starts the engine, and the strip goes with the problem.
+    await shell.click('#notice-action')
+    await expect.poll(() => launches(state), { timeout: 20_000 }).toBe(2)
+    await expect.poll(notice, { timeout: 30_000 }).toMatchObject({ showing: false, room: 0 })
+
+    // A start that fails: the strip gives the launcher's own reason.
+    writeFileSync(join(state, 'fail'), '')
+    stopEngine(state)
+    await expect.poll(notice, { timeout: 30_000 }).toMatchObject({ showing: true, action: 'Start engine' })
+    await shell.click('#notice-action')
+    await expect.poll(notice, { timeout: 30_000 }).toMatchObject({
+      showing: true,
+      text: 'The local model engine did not start, so Test Model cannot answer.',
+      action: 'Try again',
+      room: 36,
+    })
+    expect((await notice()).detail).toMatch(/ reported: memory budget exceeded: need ~66 GB, 12 GB free$/)
+
+    // Closed by the user, it stays closed while the problem is the same one,
+    // and gives the room back.
+    await shell.click('#notice-close')
+    await expect.poll(notice, { timeout: 10_000 }).toMatchObject({ showing: false, room: 0 })
+    await new Promise((resolve) => setTimeout(resolve, 6000))
+    expect(await notice()).toMatchObject({ showing: false, room: 0 })
+  } finally {
+    await app.close()
+    stopEngine(state)
+  }
+})
+
+// reason: the engine outlives the app by design, and other programs use it.
+// A launcher starts the engine in its own process group, where it stays — so
+// the app runs the launcher in a group apart from its own, and an engine it
+// started is still there after the app has gone, however the app went.
+test('leaves the engine it started running when the app quits', async () => {
+  const { dshHome, state } = await provisionEngineHome()
+  const userDataDir = mkdtempSync(join(tmpdir(), 'dsh-desktop-engine-quit-'))
+  const app = await electron.launch({
+    executablePath: APP,
+    args: [`--user-data-dir=${userDataDir}`],
+    env: { ...process.env, DSH_HOME: dshHome },
+  })
+  /** Whether the stand-in engine's process exists. */
+  const engineAlive = (): boolean => {
+    try {
+      process.kill(Number(readFileSync(join(state, 'engine.pid'), 'utf8')), 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    await waitForWindowUrl(app, /shell\.html$/)
+    await expect.poll(() => launches(state), { timeout: 60_000 }).toBe(1)
+    await expect.poll(engineAlive, { timeout: 15_000 }).toBe(true)
+    // The launcher's output is kept where a failure can be read back from.
+    expect(readFileSync(join(userDataDir, 'runtime', 'engine-launcher.log'), 'utf8')).toContain('engine healthy')
+    await app.close()
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(engineAlive(), 'the engine went down with the app').toBe(true)
+  } finally {
+    await app.close().catch(() => {})
+    stopEngine(state)
+  }
+})
+
+// reason: the engine is shared — other sessions on the machine use it — and
+// running the launcher against one that is already up is at best noise.
+test('leaves a local model engine that is already running alone', async () => {
+  const { dshHome, port, state } = await provisionEngineHome()
+  spawn(process.execPath, [FAKE_ENGINE, String(port), state], { detached: true, stdio: 'ignore' }).unref()
+  await expect.poll(() => existsSync(join(state, 'engine.pid')), { timeout: 10_000 }).toBe(true)
+  const userDataDir = mkdtempSync(join(tmpdir(), 'dsh-desktop-engine-up-'))
+  const app = await electron.launch({
+    executablePath: APP,
+    args: [`--user-data-dir=${userDataDir}`],
+    env: { ...process.env, DSH_HOME: dshHome },
+  })
+  try {
+    const shell = await waitForWindowUrl(app, /shell\.html$/)
+    await waitForWindowUrl(app, /^http:\/\/127\.0\.0\.1:\d+/)
+    // Long enough for the launch-time look and two of the regular ones.
+    await new Promise((resolve) => setTimeout(resolve, 12_000))
+    expect(launches(state)).toBe(0)
+    expect(await noticeState(app, shell)).toMatchObject({ showing: false, room: 0 })
+  } finally {
+    await app.close()
+    stopEngine(state)
   }
 })
 
